@@ -63,7 +63,7 @@ export default function LandingPage() {
                 color: '#0f172a',
               }}
             >
-              Building a Safer<br />
+              A Safer<br />
               Pharmaceutical<br />
               Supply Chain
             </h1>

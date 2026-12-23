@@ -321,12 +321,12 @@ const getAuditLogs = async (req, res, next) => {
         SupplyChainEvent.countDocuments(),
         Batch.countDocuments({
           $or: [
-            { blockchainTxHash: { $exists: true, $ne: null, $ne: "" } },
-            { batchHash: { $exists: true, $ne: null, $ne: "" } },
+            { blockchainTxHash: { $exists: true, $nin: [null, ""] } },
+            { batchHash: { $exists: true, $nin: [null, ""] } },
           ],
         }),
         SupplyChainEvent.findOne({
-          transactionHash: { $exists: true, $ne: null, $ne: "" },
+          transactionHash: { $exists: true, $nin: [null, ""] },
         })
           .sort({ eventDate: -1 })
           .populate("batch", "batchNumber qrIdentifier")
@@ -367,15 +367,15 @@ const getAuditLogs = async (req, res, next) => {
           totalOnChainBatches: totalDbOnChainBatches,
           latestTx: latestRecordedTx
             ? {
-                txHash: latestRecordedTx.transactionHash,
-                blockNumber: latestRecordedTx.blockNumber || null,
-                eventType: latestRecordedTx.eventType,
-                batchNumber: latestRecordedTx.batch?.batchNumber || null,
-                qrIdentifier: latestRecordedTx.batch?.qrIdentifier || null,
-                from: latestRecordedTx.fromOrganization?.name || "Origin Facility",
-                to: latestRecordedTx.toOrganization?.name || "Recipient Node",
-                timestamp: latestRecordedTx.eventDate || latestRecordedTx.createdAt,
-              }
+              txHash: latestRecordedTx.transactionHash,
+              blockNumber: latestRecordedTx.blockNumber || null,
+              eventType: latestRecordedTx.eventType,
+              batchNumber: latestRecordedTx.batch?.batchNumber || null,
+              qrIdentifier: latestRecordedTx.batch?.qrIdentifier || null,
+              from: latestRecordedTx.fromOrganization?.name || "Origin Facility",
+              to: latestRecordedTx.toOrganization?.name || "Recipient Node",
+              timestamp: latestRecordedTx.eventDate || latestRecordedTx.createdAt,
+            }
             : null,
         },
       },
@@ -488,7 +488,7 @@ const getAuditLogById = async (req, res, next) => {
         correlatedApplicationLogs = await AuditLog.find({
           $or: [
             { entityId: evt.batch._id },
-            { "details": { $regex: evt.batch.batchNumber || evt.batch._id.toString() } },
+            { "details": { $regex: (evt.batch.batchNumber || evt.batch._id.toString()).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") } },
           ],
         })
           .select("action createdAt user entityType")

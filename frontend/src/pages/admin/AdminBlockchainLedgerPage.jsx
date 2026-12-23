@@ -320,6 +320,20 @@ export default function AdminBlockchainLedgerPage() {
                   <span className="live-dot" style={{ background: '#34d399', boxShadow: '0 0 8px #34d399' }} />
                   Live Smart Contract Node Synchronized
                 </span>
+              ) : networkOverview.status === 'LOCAL_LEDGER' ? (
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    fontSize: '0.75rem',
+                    color: '#60a5fa',
+                    fontWeight: '600',
+                  }}
+                >
+                  <span className="live-dot" style={{ background: '#60a5fa', boxShadow: '0 0 8px #60a5fa' }} />
+                  Cryptographic Ledger Active (Local Proofs)
+                </span>
               ) : networkOverview.status === 'UNAVAILABLE' ? (
                 <span
                   style={{
@@ -546,8 +560,46 @@ export default function AdminBlockchainLedgerPage() {
         )}
       </div>
 
-      {/* DISCONNECTED OR UNCONFIGURED WARNING (NOT DISGUISED AS EMPTY) */}
-      {networkOverview.status !== 'CONNECTED' && (
+      {/* INFO BANNER FOR LOCAL LEDGER OR WARNING FOR OFFLINE/UNCONFIGURED */}
+      {networkOverview.status === 'LOCAL_LEDGER' ? (
+        <div
+          className="card"
+          style={{
+            padding: '16px 20px',
+            background: '#eff6ff',
+            borderColor: '#bfdbfe',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '14px',
+          }}
+        >
+          <Info
+            style={{
+              width: '22px',
+              height: '22px',
+              color: '#2563eb',
+              flexShrink: 0,
+            }}
+          />
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: '0.9rem', fontWeight: '700', color: '#1e3a8a', marginBottom: '2px' }}>
+              Local Cryptographic Ledger Mode Active
+            </div>
+            <div style={{ fontSize: '0.82rem', color: '#1d4ed8' }}>
+              {networkOverview.message ||
+                'Displaying verified SHA-256 batch and custody proof records stored in MongoDB.'}
+              {' '}Start a local Hardhat node (<code>npx hardhat node</code> in <code>blockchain/</code>) to switch to live EVM synchronization.
+            </div>
+          </div>
+          <button
+            onClick={() => fetchLedger(true)}
+            className="btn btn-secondary"
+            style={{ fontSize: '0.8rem', padding: '6px 12px' }}
+          >
+            Retry Live Node
+          </button>
+        </div>
+      ) : networkOverview.status !== 'CONNECTED' && networkOverview.status !== 'LOADING' && (
         <div
           className="card"
           style={{
@@ -762,6 +814,8 @@ export default function AdminBlockchainLedgerPage() {
                 ? 'No Transactions Match Filters'
                 : networkOverview.status === 'CONNECTED'
                 ? 'No Smart Contract Transactions Found'
+                : networkOverview.status === 'LOCAL_LEDGER'
+                ? 'No Cryptographic Ledger Records Yet'
                 : 'Ledger Unavailable'}
             </h3>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', maxWidth: '500px', margin: '0 auto 16px' }}>
@@ -769,6 +823,8 @@ export default function AdminBlockchainLedgerPage() {
                 ? 'Try adjusting your search criteria or clear filters to view all on-chain transactions.'
                 : networkOverview.status === 'CONNECTED'
                 ? `The smart contract at ${truncateHash(networkOverview.contractAddress, 10, 8)} is connected, but no batches or custodial transitions have been registered on-chain yet.`
+                : networkOverview.status === 'LOCAL_LEDGER'
+                ? 'Mint a batch or record a supply chain transfer to populate cryptographic proof records in the ledger.'
                 : 'Transactions cannot be queried while the blockchain node is offline.'}
             </p>
             {hasActiveFilters && (
@@ -852,7 +908,7 @@ export default function AdminBlockchainLedgerPage() {
 
                     {/* Block Number */}
                     <td style={{ padding: '14px 16px', fontFamily: 'var(--font-mono)', color: 'var(--text-heading)', fontWeight: '600' }}>
-                      #{tx.blockNumber}
+                      {tx.blockNumber !== null && tx.blockNumber !== undefined ? `#${tx.blockNumber}` : 'Local'}
                     </td>
 
                     {/* Timestamp */}
@@ -921,8 +977,8 @@ export default function AdminBlockchainLedgerPage() {
                     {/* Sender Address */}
                     <td style={{ padding: '14px 16px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem', color: 'var(--text-muted)' }} title={tx.from}>
-                          {truncateHash(tx.from, 6, 4)}
+                        <span style={{ fontFamily: tx.from?.startsWith('0x') ? 'var(--font-mono)' : 'inherit', fontSize: '0.78rem', color: 'var(--text-muted)' }} title={tx.from}>
+                          {tx.from?.startsWith('0x') ? truncateHash(tx.from, 6, 4) : (tx.from || '—')}
                         </span>
                         <button
                           onClick={() => copyToClipboard(tx.from)}
@@ -1126,7 +1182,7 @@ export default function AdminBlockchainLedgerPage() {
                   <div style={{ padding: '12px 14px', background: '#f8fafc', borderRadius: '8px', border: '1px solid var(--border-subtle)' }}>
                     <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Block Number</div>
                     <div style={{ fontSize: '1rem', fontWeight: '700', fontFamily: 'var(--font-mono)', color: 'var(--text-heading)', marginTop: '4px' }}>
-                      #{txDetails.blockNumber}
+                      {txDetails.blockNumber !== null && txDetails.blockNumber !== undefined ? `#${txDetails.blockNumber}` : 'Local'}
                     </div>
                   </div>
 

@@ -486,7 +486,7 @@ const getDistributorTransfers = async (req, res, next) => {
     const events = await SupplyChainEvent.find(filter)
       .populate({
         path: "batch",
-        populate: { path: "product", select: "name productCode dosageForm strength pricePerUnit" },
+        populate: { path: "product", select: "name productCode dosageForm strength unitPrice" },
       })
       .populate("fromOrganization", "name type address contactEmail")
       .populate("toOrganization", "name type address contactEmail")
@@ -1007,10 +1007,10 @@ const getDistributorOrders = async (req, res, next) => {
         shippedCount,
         totalValue,
       },
-      total: orders.length,
+      total,
       page: Number(page),
       limit: Number(limit),
-      totalPages: Math.ceil(orders.length / Number(limit)) || 1,
+      totalPages: Math.ceil(total / Number(limit)) || 1,
       orders,
     });
   } catch (error) {

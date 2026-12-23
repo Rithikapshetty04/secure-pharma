@@ -1,6 +1,7 @@
 const User = require("../../models/User");
 const Organization = require("../../models/Organization");
 const License = require("../../models/License");
+const Product = require("../../models/Product");
 const Batch = require("../../models/Batch");
 const SupplyChainEvent = require("../../models/SupplyChainEvent");
 const Order = require("../../models/Order");
@@ -84,9 +85,9 @@ const getAdminDashboard = async (req, res) => {
       Order.countDocuments({ status: "DELIVERED" }),
 
       // Blockchain Traceability Stats (Read-Only MongoDB Queries)
-      Batch.countDocuments({ blockchainTxHash: { $exists: true, $ne: null, $ne: "" } }),
-      SupplyChainEvent.countDocuments({ transactionHash: { $exists: true, $ne: null, $ne: "" } }),
-      SupplyChainEvent.findOne({ transactionHash: { $exists: true, $ne: null, $ne: "" } })
+      Batch.countDocuments({ blockchainTxHash: { $exists: true, $nin: [null, ""] } }),
+      SupplyChainEvent.countDocuments({ transactionHash: { $exists: true, $nin: [null, ""] } }),
+      SupplyChainEvent.findOne({ transactionHash: { $exists: true, $nin: [null, ""] } })
         .sort({ eventDate: -1, createdAt: -1 })
         .populate("batch", "batchNumber")
         .populate("fromOrganization", "name")
@@ -110,7 +111,7 @@ const getAdminDashboard = async (req, res) => {
       Batch.find({ status: { $in: ["RECALLED", "FLAGGED"] } })
         .sort({ updatedAt: -1 })
         .limit(5)
-        .populate("product", "name code")
+        .populate("product", "name productCode")
         .populate("manufacturer", "name")
         .lean(),
 
@@ -489,11 +490,13 @@ const getAdminBatches = async (req, res, next) => {
       filter.status = status.toUpperCase();
     }
 
+    const andConditions = [];
+
     // 2. Expiry Filter
     if (expiry && expiry.toUpperCase() !== "ALL") {
       const thirtyDaysFromNow = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
       if (expiry.toUpperCase() === "EXPIRED") {
-        filter.$or = [{ status: "EXPIRED" }, { expiryDate: { $lt: now } }];
+        andConditions.push({ $or: [{ status: "EXPIRED" }, { expiryDate: { $lt: now } }] });
       } else if (expiry.toUpperCase() === "EXPIRING_SOON") {
         filter.expiryDate = { $gte: now, $lte: thirtyDaysFromNow };
       } else if (expiry.toUpperCase() === "VALID") {
@@ -504,15 +507,16 @@ const getAdminBatches = async (req, res, next) => {
     // 3. Blockchain Filter
     if (blockchain && blockchain.toUpperCase() !== "ALL") {
       if (blockchain.toUpperCase() === "ON_CHAIN") {
-        filter.blockchainTxHash = { $exists: true, $ne: null, $ne: "" };
+        filter.blockchainTxHash = { $exists: true, $nin: [null, ""] };
       } else if (blockchain.toUpperCase() === "OFF_CHAIN") {
-        filter.$or = [{ blockchainTxHash: { $exists: false } }, { blockchainTxHash: null }, { blockchainTxHash: "" }];
+        andConditions.push({ $or: [{ blockchainTxHash: { $exists: false } }, { blockchainTxHash: null }, { blockchainTxHash: "" }] });
       }
     }
 
     // 4. Search Filter
     if (search && search.trim()) {
-      const searchRegex = new RegExp(search.trim(), "i");
+      const escapedSearch = search.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const searchRegex = new RegExp(escapedSearch, "i");
 
       const matchingProducts = await Product.find({
         $or: [
@@ -529,12 +533,20 @@ const getAdminBatches = async (req, res, next) => {
       }).select("_id");
       const orgIds = matchingOrgs.map((o) => o._id);
 
-      filter.$or = [
-        { batchNumber: searchRegex },
-        { qrIdentifier: searchRegex },
-        ...(productIds.length > 0 ? [{ product: { $in: productIds } }] : []),
-        ...(orgIds.length > 0 ? [{ manufacturer: { $in: orgIds } }] : []),
-      ];
+      andConditions.push({
+        $or: [
+          { batchNumber: searchRegex },
+          { qrIdentifier: searchRegex },
+          ...(productIds.length > 0 ? [{ product: { $in: productIds } }] : []),
+          ...(orgIds.length > 0 ? [{ manufacturer: { $in: orgIds } }] : []),
+        ],
+      });
+    }
+
+    if (andConditions.length === 1) {
+      filter.$or = andConditions[0].$or;
+    } else if (andConditions.length > 1) {
+      filter.$and = andConditions;
     }
 
     // Retrieve batches
@@ -557,7 +569,7 @@ const getAdminBatches = async (req, res, next) => {
         Batch.countDocuments({ status: { $in: ["RECEIVED", "DELIVERED", "DISTRIBUTED", "SOLD"] } }),
         Batch.countDocuments({ status: { $in: ["RECALLED", "FLAGGED"] } }),
         Batch.countDocuments({ $or: [{ status: "EXPIRED" }, { expiryDate: { $lt: now } }] }),
-        Batch.countDocuments({ blockchainTxHash: { $exists: true, $ne: null, $ne: "" } }),
+        Batch.countDocuments({ blockchainTxHash: { $exists: true, $nin: [null, ""] } }),
       ]),
     ]);
 

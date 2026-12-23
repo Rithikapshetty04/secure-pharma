@@ -25,8 +25,9 @@ export function CartProvider({ children }) {
       const res = await api.getPharmacyCart();
       if (res && res.success) {
         setCart(res.cart || null);
-        if (res.notices && res.notices.length > 0) {
-          setNotices(res.notices);
+        const serverNotices = res.warnings || res.notices || [];
+        if (serverNotices.length > 0) {
+          setNotices(serverNotices);
         } else {
           setNotices([]);
         }
@@ -58,7 +59,8 @@ export function CartProvider({ children }) {
 
       if (res && res.success) {
         setCart(res.cart);
-        if (res.notices) setNotices(res.notices);
+        const serverNotices = res.warnings || res.notices;
+        if (serverNotices) setNotices(serverNotices);
         return { success: true, cart: res.cart };
       } else {
         return { success: false, message: res?.message || 'Failed to add item to cart' };
@@ -74,7 +76,8 @@ export function CartProvider({ children }) {
       const res = await api.updatePharmacyCartItem(itemId, Number(newQuantity));
       if (res && res.success) {
         setCart(res.cart);
-        if (res.notices) setNotices(res.notices);
+        const serverNotices = res.warnings || res.notices;
+        if (serverNotices) setNotices(serverNotices);
         return { success: true, cart: res.cart };
       } else {
         return { success: false, message: res?.message || 'Failed to update quantity' };

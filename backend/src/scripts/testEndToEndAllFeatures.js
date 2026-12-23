@@ -24,7 +24,7 @@ async function runTests() {
   });
   const ledger = await ledgerRes.json();
   const txCount = ledger.data?.transactions?.length || 0;
-  console.log('✓ Blockchain Ledger Access:', ledger.success ? 'PASS' : 'FAIL', `(${ledger.data?.provider?.status}, ${txCount} transactions)`);
+  console.log('✓ Blockchain Ledger Access:', ledger.success ? 'PASS' : 'FAIL', `(${ledger.data?.networkOverview?.status || ledger.data?.provider?.status}, ${txCount} transactions)`);
 
   // 4. Manufacturer Login
   const mfgLoginRes = await fetch(`${BASE_URL}/auth/login`, {
