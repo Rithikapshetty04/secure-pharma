@@ -148,8 +148,18 @@ export const api = {
       throw new Error(errorData.message || 'Failed to fetch protected document.');
     }
     const blob = await res.blob();
-    const contentType = res.headers.get('Content-Type') || 'application/pdf';
-    return { blobUrl: URL.createObjectURL(blob), contentType };
+    const contentType = res.headers.get('Content-Type') || blob.type || 'application/octet-stream';
+    const disposition = res.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename="?([^"]+)"?/i);
+    const fileName = match ? match[1] : null;
+    return { blobUrl: URL.createObjectURL(blob), contentType, size: blob.size, fileName };
+  },
+
+  async validateLicense(id) {
+    const res = await fetch(`${BASE_URL}/api/licenses/${encodeURIComponent(id)}/validate`, {
+      headers: { ...getAuthHeaders() },
+    });
+    return handleResponse(res);
   },
 
   async createLicense(formData) {

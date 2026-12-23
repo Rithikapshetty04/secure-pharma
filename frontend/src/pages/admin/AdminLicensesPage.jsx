@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { adminApi } from '../../services/api';
 import {
   FileCheck,
@@ -24,7 +24,11 @@ import {
   MapPin,
   Lock,
   AlertTriangle,
-  Award
+  Award,
+  ZoomIn,
+  ZoomOut,
+  RotateCw,
+  Download
 } from 'lucide-react';
 
 const AdminLicensesPage = () => {
@@ -56,8 +60,18 @@ const AdminLicensesPage = () => {
   const [selectedLicense, setSelectedLicense] = useState(null);
   const [docBlobUrl, setDocBlobUrl] = useState(null);
   const [docContentType, setDocContentType] = useState(null);
+  const [docFileName, setDocFileName] = useState(null);
+  const [docFileSize, setDocFileSize] = useState(null);
   const [docLoading, setDocLoading] = useState(false);
   const [docError, setDocError] = useState(null);
+  const [docImgError, setDocImgError] = useState(false);
+  const [docZoom, setDocZoom] = useState(1);
+  const [docRotation, setDocRotation] = useState(0);
+  const [validationData, setValidationData] = useState(null);
+  const [validationLoading, setValidationLoading] = useState(false);
+  const [validationError, setValidationError] = useState(null);
+  const reviewRequestRef = useRef(0);
+  const activeBlobUrlRef = useRef(null);
 
   // Approval / Rejection Confirmation Modals
   const [showApproveModal, setShowApproveModal] = useState(false);
@@ -112,38 +126,110 @@ const AdminLicensesPage = () => {
     fetchLicenses();
   }, [fetchLicenses]);
 
-  // Open review modal and stream document preview blob
+  // Cleanup active blob URL on unmount
+  useEffect(() => {
+    return () => {
+      if (activeBlobUrlRef.current) {
+        URL.revokeObjectURL(activeBlobUrlRef.current);
+        activeBlobUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  // Run real server-side license validity & integrity check
+  const runValidationCheck = async (licenseId, reqId = reviewRequestRef.current) => {
+    setValidationLoading(true);
+    setValidationError(null);
+    try {
+      const res = await adminApi.validateLicense(licenseId);
+      if (reviewRequestRef.current !== reqId) return;
+      if (res && res.success && res.validation) {
+        setValidationData(res.validation);
+      } else {
+        setValidationError(res?.message || 'Unable to run license validity check.');
+      }
+    } catch (err) {
+      if (reviewRequestRef.current !== reqId) return;
+      setValidationError(err.message || 'Failed to reach license validation endpoint.');
+    } finally {
+      if (reviewRequestRef.current === reqId) {
+        setValidationLoading(false);
+      }
+    }
+  };
+
+  // Open review modal, stream document preview blob, and run validity checks
   const handleOpenReview = async (license) => {
+    const reqId = reviewRequestRef.current + 1;
+    reviewRequestRef.current = reqId;
+
+    if (activeBlobUrlRef.current) {
+      URL.revokeObjectURL(activeBlobUrlRef.current);
+      activeBlobUrlRef.current = null;
+    }
+
     setSelectedLicense(license);
     setDocBlobUrl(null);
     setDocContentType(null);
+    setDocFileName(license.documentPath ? license.documentPath.split(/[\\/]/).pop() : null);
+    setDocFileSize(null);
     setDocError(null);
+    setDocImgError(false);
+    setDocZoom(1);
+    setDocRotation(0);
     setDocLoading(true);
+    setValidationData(null);
+    setValidationError(null);
+
+    // Run document fetch and backend validation in parallel
+    const validationPromise = runValidationCheck(license._id, reqId);
 
     try {
       const res = await adminApi.getLicenseDocumentBlob(license._id);
+      if (reviewRequestRef.current !== reqId) {
+        if (res?.blobUrl) URL.revokeObjectURL(res.blobUrl);
+        return;
+      }
       if (res && res.blobUrl) {
+        activeBlobUrlRef.current = res.blobUrl;
         setDocBlobUrl(res.blobUrl);
         setDocContentType(res.contentType);
+        if (res.fileName) setDocFileName(res.fileName);
+        if (typeof res.size === 'number') setDocFileSize(res.size);
       } else {
         setDocError('Document file is not accessible or not uploaded.');
       }
     } catch (err) {
+      if (reviewRequestRef.current !== reqId) return;
       console.error('Error loading license document blob:', err);
-      setDocError('Unable to load document preview. You can still review details and perform verification.');
+      setDocError(err.message || 'Unable to load document preview.');
     } finally {
-      setDocLoading(false);
+      if (reviewRequestRef.current === reqId) {
+        setDocLoading(false);
+      }
     }
+
+    await validationPromise;
   };
 
   // Close review modal & cleanup ObjectURL
   const handleCloseReview = () => {
-    if (docBlobUrl) {
-      URL.revokeObjectURL(docBlobUrl);
+    reviewRequestRef.current += 1;
+    if (activeBlobUrlRef.current) {
+      URL.revokeObjectURL(activeBlobUrlRef.current);
+      activeBlobUrlRef.current = null;
     }
     setSelectedLicense(null);
     setDocBlobUrl(null);
+    setDocContentType(null);
+    setDocFileName(null);
+    setDocFileSize(null);
     setDocError(null);
+    setDocImgError(false);
+    setDocZoom(1);
+    setDocRotation(0);
+    setValidationData(null);
+    setValidationError(null);
     setShowApproveModal(false);
     setShowRejectModal(false);
   };
@@ -700,21 +786,54 @@ const AdminLicensesPage = () => {
 
                       {/* Review Action */}
                       <td style={{ textAlign: 'right', paddingRight: '24px' }}>
-                        <button
-                          onClick={() => handleOpenReview(lic)}
-                          className="btn btn-sm btn-outline"
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                            fontWeight: '600',
-                            borderColor: 'var(--blue-200)',
-                            color: 'var(--primary)'
-                          }}
-                        >
-                          <Eye style={{ width: '14px', height: '14px' }} />
-                          Review License
-                        </button>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                          {lic.documentPath ? (
+                            <span
+                              title="License document attached"
+                              style={{
+                                fontSize: '0.7rem',
+                                fontWeight: '700',
+                                padding: '2px 7px',
+                                borderRadius: '9999px',
+                                background: '#eff6ff',
+                                color: '#1d4ed8',
+                                border: '1px solid #bfdbfe',
+                              }}
+                            >
+                              {lic.documentPath.toLowerCase().endsWith('.pdf') ? 'PDF' : 'PHOTO'}
+                            </span>
+                          ) : (
+                            <span
+                              title="No document uploaded"
+                              style={{
+                                fontSize: '0.7rem',
+                                fontWeight: '700',
+                                padding: '2px 7px',
+                                borderRadius: '9999px',
+                                background: '#fef2f2',
+                                color: '#b91c1c',
+                                border: '1px solid #fecaca',
+                              }}
+                            >
+                              NO DOC
+                            </span>
+                          )}
+                          <button
+                            onClick={() => handleOpenReview(lic)}
+                            className="btn btn-sm btn-outline"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              fontWeight: '600',
+                              borderColor: 'var(--blue-200)',
+                              color: 'var(--primary)'
+                            }}
+                          >
+                            <Eye style={{ width: '14px', height: '14px' }} />
+                            View & Verify
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -803,6 +922,372 @@ const AdminLicensesPage = () => {
               >
                 <X style={{ width: '20px', height: '20px' }} />
               </button>
+            </div>
+
+            {/* Protected License Document / Photo Preview (Prominent) */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                <h3 style={{ fontSize: '0.8rem', fontWeight: '800', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--text-dim)', display: 'flex', alignItems: 'center', gap: '6px', margin: 0 }}>
+                  <Lock style={{ width: '14px', height: '14px', color: 'var(--primary)' }} />
+                  Uploaded License Photo / Document Preview
+                </h3>
+
+                {docBlobUrl && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    {docContentType?.toLowerCase().includes('image') && !docImgError && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setDocZoom(z => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+                          className="btn btn-outline btn-sm"
+                          title="Zoom out"
+                          style={{ padding: '4px 8px' }}
+                        >
+                          <ZoomOut style={{ width: '14px', height: '14px' }} />
+                        </button>
+                        <span style={{ fontSize: '0.75rem', fontWeight: '700', color: 'var(--text-muted)', minWidth: '40px', textAlign: 'center' }}>
+                          {Math.round(docZoom * 100)}%
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setDocZoom(z => Math.min(3, Number((z + 0.25).toFixed(2))))}
+                          className="btn btn-outline btn-sm"
+                          title="Zoom in"
+                          style={{ padding: '4px 8px' }}
+                        >
+                          <ZoomIn style={{ width: '14px', height: '14px' }} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDocRotation(r => (r + 90) % 360)}
+                          className="btn btn-outline btn-sm"
+                          title="Rotate 90°"
+                          style={{ padding: '4px 8px' }}
+                        >
+                          <RotateCw style={{ width: '14px', height: '14px' }} />
+                        </button>
+                        {(docZoom !== 1 || docRotation !== 0) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDocZoom(1);
+                              setDocRotation(0);
+                            }}
+                            className="btn btn-outline btn-sm"
+                            style={{ padding: '4px 8px', fontSize: '0.75rem' }}
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </>
+                    )}
+                    <a
+                      href={docBlobUrl}
+                      download={docFileName || `license-${selectedLicense.licenseNumber}`}
+                      className="btn btn-outline btn-sm"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '4px 10px', fontSize: '0.75rem' }}
+                    >
+                      <Download style={{ width: '13px', height: '13px' }} />
+                      Download
+                    </a>
+                    <a
+                      href={docBlobUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-primary btn-sm"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '4px 10px', fontSize: '0.75rem' }}
+                    >
+                      <ExternalLink style={{ width: '13px', height: '13px' }} />
+                      Full View
+                    </a>
+                  </div>
+                )}
+              </div>
+
+              <div
+                style={{
+                  background: '#0f172a',
+                  color: '#ffffff',
+                  borderRadius: 'var(--radius-md)',
+                  padding: '16px',
+                  minHeight: '240px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  border: '1px solid #334155',
+                  gap: '10px'
+                }}
+              >
+                {docLoading ? (
+                  <div style={{ textAlign: 'center' }}>
+                    <div className="animate-spin" style={{ width: '28px', height: '28px', border: '3px solid #334155', borderTopColor: '#60a5fa', borderRadius: '50%', margin: '0 auto 10px' }} />
+                    <p style={{ fontSize: '0.85rem', color: '#94a3b8' }}>Streaming protected license document...</p>
+                  </div>
+                ) : docError ? (
+                  <div style={{ textAlign: 'center', padding: '20px' }}>
+                    <AlertTriangle style={{ width: '36px', height: '36px', color: '#f87171', margin: '0 auto 8px' }} />
+                    <p style={{ fontSize: '0.9rem', color: '#fecaca', fontWeight: '600', margin: '0 0 4px' }}>{docError}</p>
+                    <p style={{ fontSize: '0.75rem', color: '#94a3b8', margin: 0 }}>
+                      Verify that the file exists under protected uploads and your account has regulatory clearance.
+                    </p>
+                  </div>
+                ) : docBlobUrl ? (
+                  <>
+                    {docContentType?.toLowerCase().includes('image') && !docImgError ? (
+                      <div style={{ maxHeight: '360px', overflow: 'auto', borderRadius: '8px', background: '#020617', padding: '10px', width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                        <img
+                          src={docBlobUrl}
+                          alt={`License document for ${selectedLicense.licenseNumber}`}
+                          onError={() => setDocImgError(true)}
+                          style={{
+                            maxHeight: docZoom === 1 ? '340px' : 'none',
+                            maxWidth: docZoom === 1 ? '100%' : 'none',
+                            objectFit: 'contain',
+                            borderRadius: '6px',
+                            transform: `scale(${docZoom}) rotate(${docRotation}deg)`,
+                            transformOrigin: 'center center',
+                            transition: 'transform 0.15s ease'
+                          }}
+                        />
+                      </div>
+                    ) : docContentType?.toLowerCase().includes('pdf') ? (
+                      <iframe
+                        src={docBlobUrl}
+                        title="License Document Viewer"
+                        style={{ width: '100%', height: '340px', borderRadius: '8px', background: '#ffffff', border: '1px solid #334155' }}
+                      />
+                    ) : (
+                      <div style={{ textAlign: 'center', padding: '20px' }}>
+                        <FileText style={{ width: '36px', height: '36px', color: '#fbbf24', margin: '0 auto 8px' }} />
+                        <p style={{ fontSize: '0.85rem', color: '#e2e8f0', margin: '0 0 4px' }}>
+                          Preview could not be rendered inline ({docContentType || 'unknown format'}).
+                        </p>
+                        <p style={{ fontSize: '0.75rem', color: '#94a3b8', margin: 0 }}>
+                          Use <strong>Download</strong> or <strong>Full View</strong> above to inspect the file.
+                        </p>
+                      </div>
+                    )}
+
+                    <div style={{ width: '100%', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '8px', fontSize: '0.72rem', color: '#94a3b8', fontFamily: 'var(--font-mono)', borderTop: '1px solid #1e293b', paddingTop: '8px' }}>
+                      <span>File: {docFileName || 'document'}</span>
+                      <span>
+                        Type: {docContentType || 'unknown'}
+                        {docFileSize !== null ? ` • ${(docFileSize / 1024).toFixed(1)} KB` : ''}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <p style={{ fontSize: '0.85rem', color: '#64748b' }}>No document preview available.</p>
+                )}
+              </div>
+            </div>
+
+            {/* Real Automated License Validity & Integrity Checks */}
+            <div
+              className="card"
+              style={{
+                padding: '16px',
+                background:
+                  validationData?.overallStatus === 'INVALID'
+                    ? '#fef2f2'
+                    : validationData?.overallStatus === 'WARNING'
+                    ? '#fffbeb'
+                    : '#f0f7ff',
+                borderColor:
+                  validationData?.overallStatus === 'INVALID'
+                    ? '#fecaca'
+                    : validationData?.overallStatus === 'WARNING'
+                    ? '#fde68a'
+                    : '#bfdbfe'
+              }}
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '10px', marginBottom: '12px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <ShieldCheck
+                    style={{
+                      width: '18px',
+                      height: '18px',
+                      color:
+                        validationData?.overallStatus === 'INVALID'
+                          ? '#dc2626'
+                          : validationData?.overallStatus === 'WARNING'
+                          ? '#d97706'
+                          : '#2563eb'
+                    }}
+                  />
+                  <h3
+                    style={{
+                      fontSize: '0.82rem',
+                      fontWeight: '800',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.04em',
+                      margin: 0,
+                      color:
+                        validationData?.overallStatus === 'INVALID'
+                          ? '#991b1b'
+                          : validationData?.overallStatus === 'WARNING'
+                          ? '#92400e'
+                          : '#1e40af'
+                    }}
+                  >
+                    License Validity & File Integrity Check
+                  </h3>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  {validationData && (
+                    <span
+                      style={{
+                        fontSize: '0.72rem',
+                        fontWeight: '800',
+                        padding: '3px 10px',
+                        borderRadius: '9999px',
+                        background:
+                          validationData.overallStatus === 'VALID'
+                            ? '#dcfce7'
+                            : validationData.overallStatus === 'WARNING'
+                            ? '#fef3c7'
+                            : '#fee2e2',
+                        color:
+                          validationData.overallStatus === 'VALID'
+                            ? '#166534'
+                            : validationData.overallStatus === 'WARNING'
+                            ? '#92400e'
+                            : '#991b1b',
+                        border:
+                          validationData.overallStatus === 'VALID'
+                            ? '1px solid #86efac'
+                            : validationData.overallStatus === 'WARNING'
+                            ? '1px solid #fcd34d'
+                            : '1px solid #fca5a5'
+                      }}
+                    >
+                      {validationData.overallStatus === 'VALID'
+                        ? `VALID (${validationData.summary.passed}/${validationData.summary.total} passed)`
+                        : validationData.overallStatus === 'WARNING'
+                        ? `WARNING (${validationData.summary.warnings} warning${validationData.summary.warnings === 1 ? '' : 's'})`
+                        : `INVALID (${validationData.summary.failed} failed)`}
+                    </span>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => runValidationCheck(selectedLicense._id)}
+                    disabled={validationLoading}
+                    className="btn btn-sm btn-outline"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '0.75rem', padding: '4px 10px', background: '#ffffff' }}
+                  >
+                    <RefreshCw className={validationLoading ? 'animate-spin' : ''} style={{ width: '12px', height: '12px' }} />
+                    {validationLoading ? 'Checking...' : 'Re-run Check'}
+                  </button>
+                </div>
+              </div>
+
+              {validationLoading && !validationData ? (
+                <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', padding: '10px 0' }}>
+                  Running OCR text scan, inspecting file bytes, recomputing SHA-256 hash, matching license number & organization, and checking expiry... (first image scan may take a few seconds)
+                </div>
+              ) : validationError ? (
+                <div style={{ fontSize: '0.82rem', color: '#991b1b', padding: '8px 10px', background: '#fef2f2', borderRadius: '8px', border: '1px solid #fecaca' }}>
+                  {validationError}
+                </div>
+              ) : validationData ? (
+                <>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '8px', fontSize: '0.8rem' }}>
+                    {validationData.checks.map(check => {
+                      const isPass = check.status === 'PASS';
+                      const isWarn = check.status === 'WARN';
+                      return (
+                        <div
+                          key={check.key}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            gap: '8px',
+                            padding: '10px',
+                            background: '#ffffff',
+                            borderRadius: '8px',
+                            border: isPass
+                              ? '1px solid #bbf7d0'
+                              : isWarn
+                              ? '1px solid #fde68a'
+                              : '1px solid #fecaca'
+                          }}
+                        >
+                          {isPass ? (
+                            <CheckCircle2 style={{ width: '16px', height: '16px', color: '#16a34a', flexShrink: 0, marginTop: '1px' }} />
+                          ) : isWarn ? (
+                            <AlertTriangle style={{ width: '16px', height: '16px', color: '#d97706', flexShrink: 0, marginTop: '1px' }} />
+                          ) : (
+                            <XCircle style={{ width: '16px', height: '16px', color: '#dc2626', flexShrink: 0, marginTop: '1px' }} />
+                          )}
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontWeight: '700', color: 'var(--text-heading)', marginBottom: '2px' }}>
+                              {check.label}
+                            </div>
+                            <div style={{ fontSize: '0.75rem', color: isPass ? '#475569' : isWarn ? '#92400e' : '#991b1b', lineHeight: 1.4 }}>
+                              {check.detail}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {validationData.ocrMeta && (
+                    <div style={{ marginTop: '10px', padding: '10px', background: '#ffffff', borderRadius: '8px', border: '1px solid var(--border-subtle)', fontSize: '0.74rem', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '6px', color: 'var(--text-heading)', fontWeight: '700' }}>
+                        <span>Extracted Document Text ({validationData.ocrMeta.source || 'Scanner'})</span>
+                        <span style={{ color: 'var(--text-dim)', fontWeight: '600', fontFamily: 'var(--font-mono)' }}>
+                          {validationData.ocrMeta.textLength} chars
+                          {typeof validationData.ocrMeta.confidence === 'number'
+                            ? ` • OCR confidence ${validationData.ocrMeta.confidence}%`
+                            : ''}
+                        </span>
+                      </div>
+                      {validationData.ocrMeta.error ? (
+                        <div style={{ color: '#dc2626', fontSize: '0.73rem' }}>
+                          {validationData.ocrMeta.error}
+                        </div>
+                      ) : validationData.ocrMeta.preview ? (
+                        <div style={{ maxHeight: '95px', overflow: 'auto', padding: '8px', borderRadius: '6px', background: '#f8fafc', border: '1px solid #e2e8f0', fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: '#334155', lineHeight: 1.45, whiteSpace: 'pre-wrap' }}>
+                          {validationData.ocrMeta.preview}
+                        </div>
+                      ) : (
+                        <div style={{ color: 'var(--text-dim)', fontSize: '0.72rem' }}>
+                          No readable text was extracted from this document.
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {(validationData.documentMeta?.storedHash || validationData.documentMeta?.computedHash) && (
+                    <div style={{ marginTop: '10px', padding: '10px', background: '#ffffff', borderRadius: '8px', border: '1px solid var(--border-subtle)', fontSize: '0.72rem', fontFamily: 'var(--font-mono)', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                      <div style={{ color: 'var(--text-dim)', wordBreak: 'break-all' }}>
+                        <strong>Stored SHA-256:</strong> {validationData.documentMeta.storedHash || 'Not recorded'}
+                      </div>
+                      <div
+                        style={{
+                          wordBreak: 'break-all',
+                          color:
+                            validationData.documentMeta.storedHash &&
+                            validationData.documentMeta.computedHash &&
+                            validationData.documentMeta.storedHash.toLowerCase() !== validationData.documentMeta.computedHash.toLowerCase()
+                              ? '#dc2626'
+                              : 'var(--text-dim)'
+                        }}
+                      >
+                        <strong>Live Computed:</strong> {validationData.documentMeta.computedHash || 'Unavailable'}
+                      </div>
+                    </div>
+                  )}
+
+                  <p style={{ fontSize: '0.72rem', color: 'var(--text-dim)', margin: '10px 0 0', lineHeight: 1.4 }}>
+                    {validationData.disclaimer}
+                  </p>
+                </>
+              ) : null}
             </div>
 
             {/* 2-Column Info Grid */}
@@ -902,129 +1387,10 @@ const AdminLicensesPage = () => {
                       style={{ fontFamily: 'var(--font-mono)', fontSize: '0.72rem', color: 'var(--text-dim)', maxWidth: '160px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                       title={selectedLicense.documentHash || 'SHA-256 Digest'}
                     >
-                      {selectedLicense.documentHash || 'Recorded on upload'}
+                      {selectedLicense.documentHash || 'Not recorded'}
                     </span>
                   </div>
                 </div>
-              </div>
-            </div>
-
-            {/* Internal System Validation Checklist */}
-            <div
-              className="card"
-              style={{
-                padding: '16px',
-                background: '#f0f7ff',
-                borderColor: '#bfdbfe'
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
-                <h3 style={{ fontSize: '0.8rem', fontWeight: '800', color: '#1e40af', textTransform: 'uppercase', letterSpacing: '0.04em', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <ShieldCheck style={{ width: '16px', height: '16px', color: '#2563eb' }} />
-                  Internal System Validation Checklist
-                </h3>
-                <span style={{ fontSize: '0.75rem', fontWeight: '600', color: '#2563eb' }}>Regulatory Compliance Checks</span>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '8px', fontSize: '0.8rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 10px', background: '#ffffff', borderRadius: '8px', border: '1px solid #dbeafe' }}>
-                  <CheckCircle2 style={{ width: '16px', height: '16px', color: '#16a34a', flexShrink: 0 }} />
-                  <span>Unique License Number Format Verified</span>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 10px', background: '#ffffff', borderRadius: '8px', border: '1px solid #dbeafe' }}>
-                  <CheckCircle2 style={{ width: '16px', height: '16px', color: '#16a34a', flexShrink: 0 }} />
-                  <span>Organization Record Linked & Active</span>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 10px', background: '#ffffff', borderRadius: '8px', border: '1px solid #dbeafe' }}>
-                  {selectedLicense.expiryDate && new Date(selectedLicense.expiryDate) < new Date() ? (
-                    <AlertTriangle style={{ width: '16px', height: '16px', color: '#dc2626', flexShrink: 0 }} />
-                  ) : (
-                    <CheckCircle2 style={{ width: '16px', height: '16px', color: '#16a34a', flexShrink: 0 }} />
-                  )}
-                  <span>
-                    Expiry Validation:{' '}
-                    {selectedLicense.expiryDate && new Date(selectedLicense.expiryDate) < new Date()
-                      ? 'Expired Credential'
-                      : 'Valid Operational Window'}
-                  </span>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 10px', background: '#ffffff', borderRadius: '8px', border: '1px solid #dbeafe' }}>
-                  <CheckCircle2 style={{ width: '16px', height: '16px', color: '#16a34a', flexShrink: 0 }} />
-                  <span>Tamper-Proof File Digest Recorded</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Protected License Document Preview */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <h3 style={{ fontSize: '0.8rem', fontWeight: '800', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--text-dim)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <Lock style={{ width: '14px', height: '14px', color: 'var(--primary)' }} />
-                Protected License Document Preview (Authenticated Stream)
-              </h3>
-
-              <div
-                style={{
-                  background: '#0f172a',
-                  color: '#ffffff',
-                  borderRadius: 'var(--radius-md)',
-                  padding: '16px',
-                  minHeight: '200px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  border: '1px solid #334155'
-                }}
-              >
-                {docLoading ? (
-                  <div style={{ textAlign: 'center' }}>
-                    <div className="animate-spin" style={{ width: '28px', height: '28px', border: '3px solid #334155', borderTopColor: '#60a5fa', borderRadius: '50%', margin: '0 auto 10px' }} />
-                    <p style={{ fontSize: '0.85rem', color: '#94a3b8' }}>Decrypting & streaming protected document blob...</p>
-                  </div>
-                ) : docError ? (
-                  <div style={{ textAlign: 'center', padding: '20px' }}>
-                    <FileText style={{ width: '36px', height: '36px', color: '#64748b', margin: '0 auto 8px' }} />
-                    <p style={{ fontSize: '0.85rem', color: '#cbd5e1', fontWeight: '500' }}>{docError}</p>
-                    <p style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '4px' }}>
-                      Document access is restricted to authenticated administrators.
-                    </p>
-                  </div>
-                ) : docBlobUrl ? (
-                  <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '12px', alignItems: 'center' }}>
-                    {docContentType?.includes('image') ? (
-                      <div style={{ maxHeight: '280px', overflow: 'auto', borderRadius: '8px', background: '#020617', padding: '8px', width: '100%', textAlign: 'center' }}>
-                        <img
-                          src={docBlobUrl}
-                          alt="Official License Document"
-                          style={{ maxHeight: '260px', maxWidth: '100%', objectFit: 'contain', borderRadius: '6px' }}
-                        />
-                      </div>
-                    ) : (
-                      <iframe
-                        src={docBlobUrl}
-                        title="License Document Viewer"
-                        style={{ width: '100%', height: '280px', borderRadius: '8px', background: '#ffffff', border: '1px solid #334155' }}
-                      />
-                    )}
-
-                    <div>
-                      <a
-                        href={docBlobUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="btn btn-primary btn-sm"
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem' }}
-                      >
-                        <ExternalLink style={{ width: '14px', height: '14px' }} />
-                        Open Document in Secure Full Tab
-                      </a>
-                    </div>
-                  </div>
-                ) : (
-                  <p style={{ fontSize: '0.85rem', color: '#64748b' }}>No document preview available.</p>
-                )}
               </div>
             </div>
 
@@ -1123,6 +1489,15 @@ const AdminLicensesPage = () => {
               Are you sure you want to approve license <strong style={{ color: 'var(--text-heading)' }}>#{selectedLicense.licenseNumber}</strong> for{' '}
               <strong style={{ color: 'var(--text-heading)' }}>{selectedLicense.organization?.name}</strong>?
             </p>
+
+            {validationData?.overallStatus === 'INVALID' && (
+              <div style={{ background: '#fef2f2', border: '1px solid #fca5a5', borderRadius: '8px', padding: '10px 12px', color: '#991b1b', fontSize: '0.8rem', display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                <AlertTriangle style={{ width: '16px', height: '16px', color: '#dc2626', flexShrink: 0, marginTop: '2px' }} />
+                <span>
+                  <strong>Warning:</strong> {validationData.summary.failed} automated validation check(s) failed for this document. Only approve if you have manually confirmed this is an authentic, valid pharmaceutical license.
+                </span>
+              </div>
+            )}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
               <label style={{ fontSize: '0.8rem', fontWeight: '700', color: 'var(--text-heading)' }}>

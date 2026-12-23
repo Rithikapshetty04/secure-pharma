@@ -3,6 +3,7 @@ const {
   getAllLicenses,
   getLicenseById,
   getLicenseDocument,
+  validateLicense,
   createLicense,
   updateLicense,
   approveLicense,
@@ -23,9 +24,16 @@ router.get(
   getAllLicenses
 );
 
-router.get("/:id", authenticateToken, getLicenseById);
+router.get(
+  "/:id/validate",
+  authenticateToken,
+  authorizeRoles("SUPER_ADMIN", "ADMIN", "REGULATOR"),
+  validateLicense
+);
 
 router.get("/:id/document", authenticateToken, getLicenseDocument);
+
+router.get("/:id", authenticateToken, getLicenseById);
 
 router.post(
   "/",
@@ -68,4 +76,4 @@ router.patch(
   }
 );
 
-module.exports = router;
+module.exports = router;
