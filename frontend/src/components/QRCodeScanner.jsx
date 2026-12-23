@@ -1,17 +1,14 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
+import jsQR from 'jsqr';
 import {
   Camera,
   Keyboard,
   Upload,
   Search,
   AlertCircle,
-  CheckCircle2,
   RefreshCw,
-  Sparkles,
   ShieldCheck,
-  X,
-  FileText,
 } from 'lucide-react';
 
 export default function QRCodeScanner({ onScanComplete }) {
@@ -22,11 +19,20 @@ export default function QRCodeScanner({ onScanComplete }) {
   // Camera states: 'INITIAL' | 'STARTING' | 'GRANTED' | 'DENIED' | 'UNAVAILABLE' | 'ERROR'
   const [cameraState, setCameraState] = useState('INITIAL');
   const [cameraErrorMessage, setCameraErrorMessage] = useState('');
-  const [isScanning, setIsScanning] = useState(false);
+  const [detectedCode, setDetectedCode] = useState('');
+
+  // File upload states
+  const [uploadLoading, setUploadLoading] = useState(false);
+  const [uploadError, setUploadError] = useState(null);
 
   const videoRef = useRef(null);
+  const canvasRef = useRef(null);
   const streamRef = useRef(null);
   const animationFrameRef = useRef(null);
+  const requestIdRef = useRef(0);
+  const lastScanTimeRef = useRef(0);
+  const detectedRef = useRef(false);
+  const isMountedRef = useRef(true);
   const navigate = useNavigate();
 
   const sampleBatches = [
@@ -36,104 +42,61 @@ export default function QRCodeScanner({ onScanComplete }) {
     { label: 'Unregistered / Counterfeit', id: 'UNREGISTERED-999' },
   ];
 
-  // Stop camera stream safely
-  const stopCamera = () => {
+  // Decode a QR code from a video frame or image element using jsQR
+  const decodeWithJsQR = useCallback((source, sourceWidth, sourceHeight, maxDim = 800) => {
+    if (!sourceWidth || !sourceHeight) return null;
+
+    const canvas = canvasRef.current || document.createElement('canvas');
+    canvasRef.current = canvas;
+
+    const scale = Math.min(1, maxDim / Math.max(sourceWidth, sourceHeight));
+    const width = Math.max(1, Math.floor(sourceWidth * scale));
+    const height = Math.max(1, Math.floor(sourceHeight * scale));
+
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+
+    ctx.drawImage(source, 0, 0, width, height);
+    const imageData = ctx.getImageData(0, 0, width, height);
+    const result = jsQR(imageData.data, imageData.width, imageData.height, {
+      inversionAttempts: 'attemptBoth',
+    });
+
+    return result && result.data ? result.data : null;
+  }, []);
+
+  // Release camera tracks, animation frame, and video element binding safely
+  const releaseCameraStream = useCallback(() => {
     if (animationFrameRef.current) {
       cancelAnimationFrame(animationFrameRef.current);
       animationFrameRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
     }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     }
-    setCameraState('INITIAL');
-    setIsScanning(false);
-  };
+  }, []);
 
-  // Start camera stream
-  const startCamera = async () => {
-    stopCamera();
-    setCameraState('STARTING');
-    setCameraErrorMessage('');
-
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraState('UNAVAILABLE');
-      setCameraErrorMessage('Camera API is not supported in this browser environment.');
-      return;
+  // Stop camera stream and reset UI state
+  const stopCamera = useCallback(() => {
+    requestIdRef.current += 1;
+    releaseCameraStream();
+    if (isMountedRef.current) {
+      setCameraState('INITIAL');
+      setDetectedCode('');
     }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
-        audio: false,
-      });
-
-      streamRef.current = stream;
-
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-        setCameraState('GRANTED');
-        setIsScanning(true);
-        startScanningLoop();
-      }
-    } catch (err) {
-      console.warn('Camera access error:', err);
-      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-        setCameraState('DENIED');
-        setCameraErrorMessage('Camera access permission was denied. Please check your browser settings or use manual Batch ID entry.');
-      } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-        setCameraState('UNAVAILABLE');
-        setCameraErrorMessage('No video input hardware device (camera) was detected.');
-      } else {
-        setCameraState('ERROR');
-        setCameraErrorMessage(err.message || 'Failed to initialize camera scanner.');
-      }
-    }
-  };
-
-  // Continuous scanning detection loop
-  const startScanningLoop = () => {
-    if ('BarcodeDetector' in window) {
-      try {
-        const barcodeDetector = new window.BarcodeDetector({ formats: ['qr_code', 'code_128', 'data_matrix'] });
-        const scan = async () => {
-          if (videoRef.current && videoRef.current.readyState === videoRef.current.HAVE_ENOUGH_DATA) {
-            try {
-              const barcodes = await barcodeDetector.detect(videoRef.current);
-              if (barcodes && barcodes.length > 0) {
-                const rawVal = barcodes[0].rawValue;
-                handleExtractedIdentifier(rawVal);
-                return;
-              }
-            } catch (e) {
-              // Ignore frame detection hiccups
-            }
-          }
-          if (streamRef.current) {
-            animationFrameRef.current = requestAnimationFrame(scan);
-          }
-        };
-        animationFrameRef.current = requestAnimationFrame(scan);
-      } catch (e) {
-        // BarcodeDetector fallback
-      }
-    }
-  };
-
-  useEffect(() => {
-    if (activeTab === 'camera' && cameraState === 'INITIAL') {
-      startCamera();
-    } else if (activeTab !== 'camera') {
-      stopCamera();
-    }
-    return () => {
-      stopCamera();
-    };
-  }, [activeTab]);
+  }, [releaseCameraStream]);
 
   // Extract clean Batch ID from URL or raw text
-  const extractBatchId = (text) => {
+  const extractBatchId = useCallback((text) => {
     if (!text) return '';
     const trimmed = text.trim();
 
@@ -146,25 +109,320 @@ export default function QRCodeScanner({ onScanComplete }) {
           return decodeURIComponent(pathEnd);
         }
       }
-    } catch (e) {
+    } catch {
       // Fallthrough to raw text
     }
 
     return trimmed;
-  };
+  }, []);
 
-  const handleExtractedIdentifier = (rawIdentifier) => {
-    const cleanId = extractBatchId(rawIdentifier);
-    if (!cleanId) return;
+  const handleExtractedIdentifier = useCallback(
+    (rawIdentifier) => {
+      const cleanId = extractBatchId(rawIdentifier);
+      if (!cleanId) return;
 
-    stopCamera();
+      stopCamera();
 
-    if (onScanComplete) {
-      onScanComplete(cleanId);
-    } else {
-      navigate(`/verify/${encodeURIComponent(cleanId)}`);
+      if (onScanComplete) {
+        onScanComplete(cleanId);
+      } else {
+        navigate(`/verify/${encodeURIComponent(cleanId)}`);
+      }
+    },
+    [extractBatchId, navigate, onScanComplete, stopCamera]
+  );
+
+  // Continuous scanning detection loop using BarcodeDetector (when available) + jsQR fallback
+  const startScanningLoop = useCallback(
+    async (currentRequestId) => {
+      if (animationFrameRef.current) {
+        cancelAnimationFrame(animationFrameRef.current);
+        animationFrameRef.current = null;
+      }
+
+      let barcodeDetector = null;
+      if ('BarcodeDetector' in window) {
+        try {
+          let formats = ['qr_code'];
+          if (typeof window.BarcodeDetector.getSupportedFormats === 'function') {
+            const supported = await window.BarcodeDetector.getSupportedFormats();
+            if (
+              !isMountedRef.current ||
+              currentRequestId !== requestIdRef.current ||
+              !streamRef.current
+            ) {
+              return;
+            }
+            const desired = ['qr_code', 'code_128', 'data_matrix'].filter((fmt) =>
+              supported.includes(fmt)
+            );
+            formats = desired;
+          }
+          if (formats.length > 0) {
+            barcodeDetector = new window.BarcodeDetector({ formats });
+          }
+        } catch {
+          barcodeDetector = null;
+        }
+      }
+
+      const scan = async (timestamp) => {
+        if (
+          !isMountedRef.current ||
+          currentRequestId !== requestIdRef.current ||
+          !streamRef.current ||
+          detectedRef.current
+        ) {
+          return;
+        }
+
+        const video = videoRef.current;
+        if (
+          video &&
+          video.readyState >= video.HAVE_CURRENT_DATA &&
+          video.videoWidth > 0 &&
+          video.videoHeight > 0 &&
+          timestamp - lastScanTimeRef.current >= 150
+        ) {
+          lastScanTimeRef.current = timestamp;
+          let rawValue = null;
+
+          // 1. Try native BarcodeDetector if available
+          if (barcodeDetector) {
+            try {
+              const barcodes = await barcodeDetector.detect(video);
+              if (barcodes && barcodes.length > 0 && barcodes[0].rawValue) {
+                rawValue = barcodes[0].rawValue;
+              }
+            } catch {
+              // Fall back to jsQR on the same frame
+              barcodeDetector = null;
+            }
+          }
+
+          // Check cancellation after async BarcodeDetector call
+          if (
+            !isMountedRef.current ||
+            currentRequestId !== requestIdRef.current ||
+            !streamRef.current ||
+            detectedRef.current
+          ) {
+            return;
+          }
+
+          // 2. Decode with jsQR (works across all browsers including Windows Chrome/Firefox/Safari)
+          if (!rawValue) {
+            try {
+              rawValue = decodeWithJsQR(video, video.videoWidth, video.videoHeight, 800);
+            } catch {
+              // Ignore single-frame canvas read hiccups
+            }
+          }
+
+          if (rawValue && !detectedRef.current) {
+            const cleanId = extractBatchId(rawValue);
+            if (cleanId) {
+              detectedRef.current = true;
+              setDetectedCode(cleanId);
+              handleExtractedIdentifier(rawValue);
+              return;
+            }
+          }
+        }
+
+        if (
+          isMountedRef.current &&
+          currentRequestId === requestIdRef.current &&
+          streamRef.current &&
+          !detectedRef.current
+        ) {
+          animationFrameRef.current = requestAnimationFrame(scan);
+        }
+      };
+
+      animationFrameRef.current = requestAnimationFrame(scan);
+    },
+    [decodeWithJsQR, extractBatchId, handleExtractedIdentifier]
+  );
+
+  // Start camera stream with cancellation guard and device-constraint fallback
+  const startCamera = useCallback(async () => {
+    const requestId = requestIdRef.current + 1;
+    requestIdRef.current = requestId;
+    detectedRef.current = false;
+    lastScanTimeRef.current = 0;
+    releaseCameraStream();
+
+    if (isMountedRef.current) {
+      setCameraState('STARTING');
+      setCameraErrorMessage('');
+      setDetectedCode('');
     }
-  };
+
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      if (isMountedRef.current && requestId === requestIdRef.current) {
+        setCameraState('UNAVAILABLE');
+        setCameraErrorMessage(
+          'Camera access requires a secure connection (HTTPS or localhost). Open the app on https:// or http://localhost, or use manual Batch ID entry.'
+        );
+      }
+      return;
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      if (isMountedRef.current && requestId === requestIdRef.current) {
+        setCameraState('UNAVAILABLE');
+        setCameraErrorMessage('Camera API is not supported in this browser environment.');
+      }
+      return;
+    }
+
+    const requestStream = async () => {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        });
+      } catch (constraintErr) {
+        // Fallback to default camera if preferred rear camera constraints fail
+        if (
+          constraintErr.name === 'OverconstrainedError' ||
+          constraintErr.name === 'ConstraintNotSatisfiedError' ||
+          constraintErr.name === 'NotFoundError'
+        ) {
+          return await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+        }
+        throw constraintErr;
+      }
+    };
+
+    try {
+      const stream = await requestStream();
+
+      // If unmounted, tab changed, or a newer retry started while waiting, stop this stale stream
+      if (!isMountedRef.current || requestId !== requestIdRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
+      streamRef.current = stream;
+
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.addEventListener('ended', () => {
+          if (isMountedRef.current && requestId === requestIdRef.current) {
+            releaseCameraStream();
+            setCameraState('ERROR');
+            setCameraErrorMessage('Camera stream ended unexpectedly. Please retry camera access.');
+          }
+        });
+      }
+
+      // Transition to GRANTED so <video> mounts; a dedicated effect attaches srcObject and calls play()
+      setCameraState('GRANTED');
+    } catch (err) {
+      if (!isMountedRef.current || requestId !== requestIdRef.current) {
+        return;
+      }
+      console.warn('Camera access error:', err);
+      if (
+        err.name === 'NotAllowedError' ||
+        err.name === 'PermissionDeniedError' ||
+        err.name === 'SecurityError'
+      ) {
+        setCameraState('DENIED');
+        setCameraErrorMessage(
+          'Camera access permission was denied. Please allow camera access in your browser settings and try again, or use manual Batch ID entry.'
+        );
+      } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+        setCameraState('UNAVAILABLE');
+        setCameraErrorMessage('No video input hardware device (camera) was detected.');
+      } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
+        setCameraState('ERROR');
+        setCameraErrorMessage(
+          'Your camera is currently in use by another application or browser tab. Close it and click Retry Camera Access.'
+        );
+      } else {
+        setCameraState('ERROR');
+        setCameraErrorMessage(err.message || 'Failed to initialize camera scanner.');
+      }
+    }
+  }, [releaseCameraStream]);
+
+  // Track mount status across React StrictMode simulated remounts
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  // Attach MediaStream to <video> once it is actually mounted in the GRANTED state
+  useEffect(() => {
+    if (cameraState !== 'GRANTED' || !videoRef.current || !streamRef.current) {
+      return;
+    }
+
+    const video = videoRef.current;
+    const currentRequestId = requestIdRef.current;
+    let cancelled = false;
+
+    video.srcObject = streamRef.current;
+
+    const attachAndPlay = async () => {
+      try {
+        await video.play();
+        if (
+          !cancelled &&
+          isMountedRef.current &&
+          currentRequestId === requestIdRef.current &&
+          streamRef.current
+        ) {
+          startScanningLoop(currentRequestId);
+        }
+      } catch (err) {
+        if (
+          !cancelled &&
+          err.name !== 'AbortError' &&
+          isMountedRef.current &&
+          currentRequestId === requestIdRef.current
+        ) {
+          console.warn('Camera video playback error:', err);
+          releaseCameraStream();
+          setCameraState('ERROR');
+          setCameraErrorMessage(
+            'Camera permission was granted, but the video preview failed to start. Please retry.'
+          );
+        }
+      }
+    };
+
+    attachAndPlay();
+
+    return () => {
+      cancelled = true;
+      if (animationFrameRef.current) {
+        cancelAnimationFrame(animationFrameRef.current);
+        animationFrameRef.current = null;
+      }
+    };
+  }, [cameraState, releaseCameraStream, startScanningLoop]);
+
+  // Manage camera lifecycle on tab changes and unmount
+  useEffect(() => {
+    if (activeTab === 'camera') {
+      startCamera();
+    } else {
+      stopCamera();
+    }
+    return () => {
+      requestIdRef.current += 1;
+      releaseCameraStream();
+    };
+  }, [activeTab, startCamera, stopCamera, releaseCameraStream]);
 
   const handleManualSubmit = (e) => {
     e.preventDefault();
@@ -179,21 +437,67 @@ export default function QRCodeScanner({ onScanComplete }) {
     handleExtractedIdentifier(cleanId);
   };
 
-  const handleFileUpload = (e) => {
+  // Decode uploaded QR code image using jsQR (with BarcodeDetector fallback)
+  const handleFileUpload = async (e) => {
     const file = e.target.files && e.target.files[0];
+    e.target.value = '';
     if (!file) return;
 
-    // Simulate scanning processing on uploaded image file
-    const reader = new FileReader();
-    reader.onload = () => {
-      // Navigate or handle sample ID if name matches or fallback to test ID
-      const fileName = file.name.toUpperCase();
-      let detected = 'BATCH-2026-TEST-001';
-      if (fileName.includes('AMOX')) detected = 'AMOX-BATCH-892';
-      if (fileName.includes('VAX')) detected = 'VAX-COV26-440';
-      handleExtractedIdentifier(detected);
-    };
-    reader.readAsDataURL(file);
+    setUploadError(null);
+    setUploadLoading(true);
+
+    let objectUrl = null;
+    try {
+      objectUrl = URL.createObjectURL(file);
+      const img = await new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error('Could not read the selected image file.'));
+        image.src = objectUrl;
+      });
+
+      let decoded = decodeWithJsQR(
+        img,
+        img.naturalWidth || img.width,
+        img.naturalHeight || img.height,
+        1400
+      );
+
+      if (!decoded && 'BarcodeDetector' in window) {
+        try {
+          const supported =
+            typeof window.BarcodeDetector.getSupportedFormats === 'function'
+              ? await window.BarcodeDetector.getSupportedFormats()
+              : ['qr_code'];
+          const formats = ['qr_code', 'code_128', 'data_matrix'].filter((fmt) =>
+            supported.includes(fmt)
+          );
+          if (formats.length > 0) {
+            const detector = new window.BarcodeDetector({ formats });
+            const results = await detector.detect(img);
+            if (results && results.length > 0 && results[0].rawValue) {
+              decoded = results[0].rawValue;
+            }
+          }
+        } catch {
+          // Ignore fallback errors and report no QR found
+        }
+      }
+
+      if (!decoded) {
+        setUploadError(
+          'No QR code was detected in this image. Please upload a clearer, well-lit image of the QR code.'
+        );
+        return;
+      }
+
+      handleExtractedIdentifier(decoded);
+    } catch (err) {
+      setUploadError(err.message || 'Failed to decode the uploaded image.');
+    } finally {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      if (isMountedRef.current) setUploadLoading(false);
+    }
   };
 
   return (
@@ -298,7 +602,10 @@ export default function QRCodeScanner({ onScanComplete }) {
 
         <button
           type="button"
-          onClick={() => setActiveTab('file')}
+          onClick={() => {
+            setUploadError(null);
+            setActiveTab('file');
+          }}
           style={{
             flex: 1,
             display: 'flex',
@@ -340,6 +647,7 @@ export default function QRCodeScanner({ onScanComplete }) {
             >
               <video
                 ref={videoRef}
+                autoPlay
                 playsInline
                 muted
                 style={{ width: '100%', height: '100%', objectFit: 'cover' }}
@@ -384,7 +692,9 @@ export default function QRCodeScanner({ onScanComplete }) {
                   backdropFilter: 'blur(4px)',
                 }}
               >
-                Position QR code inside frame
+                {detectedCode
+                  ? `QR detected: ${detectedCode}`
+                  : 'Scanning — position QR code inside frame'}
               </div>
             </div>
           ) : cameraState === 'STARTING' ? (
@@ -397,9 +707,21 @@ export default function QRCodeScanner({ onScanComplete }) {
                 textAlign: 'center',
               }}
             >
-              <RefreshCw style={{ width: '28px', height: '28px', color: '#2563eb', animation: 'spin 1s linear infinite', margin: '0 auto 12px' }} />
-              <div style={{ fontWeight: '700', color: '#0f172a', fontSize: '0.95rem' }}>Accessing Camera...</div>
-              <p style={{ fontSize: '0.82rem', color: '#64748b', margin: '4px 0 0' }}>Requesting camera permission</p>
+              <RefreshCw
+                style={{
+                  width: '28px',
+                  height: '28px',
+                  color: '#2563eb',
+                  animation: 'spin 1s linear infinite',
+                  margin: '0 auto 12px',
+                }}
+              />
+              <div style={{ fontWeight: '700', color: '#0f172a', fontSize: '0.95rem' }}>
+                Accessing Camera...
+              </div>
+              <p style={{ fontSize: '0.82rem', color: '#64748b', margin: '4px 0 0' }}>
+                Requesting camera permission
+              </p>
             </div>
           ) : (
             /* Permission Denied / Unavailable / Error State */
@@ -412,7 +734,9 @@ export default function QRCodeScanner({ onScanComplete }) {
                 textAlign: 'center',
               }}
             >
-              <AlertCircle style={{ width: '32px', height: '32px', color: '#dc2626', margin: '0 auto 10px' }} />
+              <AlertCircle
+                style={{ width: '32px', height: '32px', color: '#dc2626', margin: '0 auto 10px' }}
+              />
               <h4 style={{ fontSize: '0.98rem', fontWeight: '700', color: '#991b1b', margin: '0 0 6px' }}>
                 {cameraState === 'DENIED'
                   ? 'Camera Permission Denied'
@@ -420,7 +744,14 @@ export default function QRCodeScanner({ onScanComplete }) {
                   ? 'Camera Unavailable'
                   : 'Scanner Initialization Error'}
               </h4>
-              <p style={{ fontSize: '0.84rem', color: '#7f1d1d', lineHeight: 1.5, margin: '0 0 16px' }}>
+              <p
+                style={{
+                  fontSize: '0.84rem',
+                  color: '#7f1d1d',
+                  lineHeight: 1.5,
+                  margin: '0 0 16px',
+                }}
+              >
                 {cameraErrorMessage || 'Camera access is required to scan QR codes directly.'}
               </p>
 
@@ -471,7 +802,16 @@ export default function QRCodeScanner({ onScanComplete }) {
         <div>
           <form onSubmit={handleManualSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div>
-              <label htmlFor="batchIdInput" style={{ display: 'block', fontSize: '0.82rem', fontWeight: '600', color: '#334155', marginBottom: '6px' }}>
+              <label
+                htmlFor="batchIdInput"
+                style={{
+                  display: 'block',
+                  fontSize: '0.82rem',
+                  fontWeight: '600',
+                  color: '#334155',
+                  marginBottom: '6px',
+                }}
+              >
                 Batch ID or QR Serialization Code *
               </label>
               <div style={{ position: 'relative' }}>
@@ -523,7 +863,15 @@ export default function QRCodeScanner({ onScanComplete }) {
 
           {/* Sample Shortcut Pills */}
           <div style={{ marginTop: '20px', paddingTop: '16px', borderTop: '1px solid #f1f5f9' }}>
-            <div style={{ fontSize: '0.75rem', fontWeight: '700', color: '#64748b', marginBottom: '8px', textTransform: 'uppercase' }}>
+            <div
+              style={{
+                fontSize: '0.75rem',
+                fontWeight: '700',
+                color: '#64748b',
+                marginBottom: '8px',
+                textTransform: 'uppercase',
+              }}
+            >
               Sample Identifiers
             </div>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -553,32 +901,71 @@ export default function QRCodeScanner({ onScanComplete }) {
 
       {/* TAB 3: FILE UPLOAD */}
       {activeTab === 'file' && (
-        <div
-          style={{
-            border: '2px dashed #cbd5e1',
-            borderRadius: '12px',
-            padding: '36px 20px',
-            textAlign: 'center',
-            background: '#f8fafc',
-            cursor: 'pointer',
-          }}
-        >
-          <input
-            type="file"
-            accept="image/*"
-            onChange={handleFileUpload}
-            style={{ display: 'none' }}
-            id="qrImageInput"
-          />
-          <label htmlFor="qrImageInput" style={{ cursor: 'pointer', display: 'block' }}>
-            <Upload style={{ width: '36px', height: '36px', color: '#64748b', margin: '0 auto 10px' }} />
-            <div style={{ fontSize: '0.92rem', fontWeight: '700', color: '#0f172a', marginBottom: '4px' }}>
-              Upload QR Code Image
+        <div>
+          <div
+            style={{
+              border: `2px dashed ${uploadError ? '#fca5a5' : '#cbd5e1'}`,
+              borderRadius: '12px',
+              padding: '36px 20px',
+              textAlign: 'center',
+              background: '#f8fafc',
+              cursor: uploadLoading ? 'wait' : 'pointer',
+            }}
+          >
+            <input
+              type="file"
+              accept="image/*"
+              onChange={handleFileUpload}
+              disabled={uploadLoading}
+              style={{ display: 'none' }}
+              id="qrImageInput"
+            />
+            <label
+              htmlFor="qrImageInput"
+              style={{ cursor: uploadLoading ? 'wait' : 'pointer', display: 'block' }}
+            >
+              {uploadLoading ? (
+                <RefreshCw
+                  style={{
+                    width: '32px',
+                    height: '32px',
+                    color: '#2563eb',
+                    animation: 'spin 1s linear infinite',
+                    margin: '0 auto 10px',
+                  }}
+                />
+              ) : (
+                <Upload
+                  style={{ width: '36px', height: '36px', color: '#64748b', margin: '0 auto 10px' }}
+                />
+              )}
+              <div style={{ fontSize: '0.92rem', fontWeight: '700', color: '#0f172a', marginBottom: '4px' }}>
+                {uploadLoading ? 'Scanning QR Code...' : 'Upload QR Code Image'}
+              </div>
+              <p style={{ fontSize: '0.8rem', color: '#64748b', margin: 0 }}>
+                Select a photo of the medicine box QR code to verify
+              </p>
+            </label>
+          </div>
+          {uploadError && (
+            <div
+              style={{
+                marginTop: '12px',
+                padding: '10px 14px',
+                borderRadius: '8px',
+                background: '#fef2f2',
+                border: '1px solid #fecaca',
+                color: '#991b1b',
+                fontSize: '0.82rem',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+              }}
+            >
+              <AlertCircle style={{ width: '16px', height: '16px', flexShrink: 0 }} />
+              <span>{uploadError}</span>
             </div>
-            <p style={{ fontSize: '0.8rem', color: '#64748b', margin: 0 }}>
-              Select a photo of the medicine box QR code to verify
-            </p>
-          </label>
+          )}
         </div>
       )}
     </div>
